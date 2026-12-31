@@ -1,5 +1,9 @@
-"""Trains LSTMModel and GRUModel separately with identical hyperparameters and
-data, then compares their final validation loss and training time side by side.
+"""Trains LSTM and GRU with identical settings, evaluates both on the test set and
+compares them with the naive "tomorrow = today" baseline.
+
+Each model is trained once per seed, because a single run can win just by lucky
+initial weights. The table shows the mean and standard deviation over the seeds.
+It is printed and saved to results/model_comparison.csv.
 
 Usage:
     python scripts/compare_models.py
@@ -10,67 +14,46 @@ import time
 from pathlib import Path
 
 import pandas as pd
-import torch
-from torch import nn
-from torch.utils.data import DataLoader
 
 sys.path.insert(0, str(Path(__file__).resolve().parent.parent / "src"))
-from dataset import StockDataset  # noqa: E402
-from models import GRUModel, LSTMModel  # noqa: E402
-from train import train_one_epoch, validate  # noqa: E402
+from evaluate import RESULTS_DIR, run_evaluation  # noqa: E402
+from train import train_model  # noqa: E402
 
-PROCESSED_DATA_DIR = Path(__file__).resolve().parent.parent / "data" / "processed"
-
-LOOKBACK = 30
-HIDDEN_SIZE = 64
-NUM_LAYERS = 2
-OUTPUT_SIZE = 1
-BATCH_SIZE = 32
-LEARNING_RATE = 1e-3
-NUM_EPOCHS = 15
-
-
-def train_and_evaluate(
-    model_cls: type,
-    model_name: str,
-    input_size: int,
-    train_loader: DataLoader,
-    val_loader: DataLoader,
-) -> dict:
-    model = model_cls(input_size, HIDDEN_SIZE, NUM_LAYERS, OUTPUT_SIZE)
-    optimizer = torch.optim.Adam(model.parameters(), lr=LEARNING_RATE)
-    criterion = nn.MSELoss()
-
-    start = time.time()
-    final_val_loss = float("inf")
-    for _ in range(NUM_EPOCHS):
-        train_one_epoch(model, train_loader, optimizer, criterion)
-        final_val_loss = validate(model, val_loader, criterion)
-    training_time_sec = time.time() - start
-
-    print(f"{model_name}: final val_loss={final_val_loss:.6f}, eğitim süresi={training_time_sec:.2f}s")
-    return {"model": model_name, "final_val_loss": final_val_loss, "training_time_sec": training_time_sec}
+# 42 is last so the checkpoints left in models/ match a plain `python src/train.py`.
+SEEDS = [0, 1, 2, 3, 42]
 
 
 def main() -> int:
-    train_df = pd.read_csv(PROCESSED_DATA_DIR / "train.csv", index_col="Date", parse_dates=True)
-    val_df = pd.read_csv(PROCESSED_DATA_DIR / "val.csv", index_col="Date", parse_dates=True)
+    runs = []
+    naive = None
 
-    train_dataset = StockDataset(train_df, lookback=LOOKBACK)
-    val_dataset = StockDataset(val_df, lookback=LOOKBACK)
-    train_loader = DataLoader(train_dataset, batch_size=BATCH_SIZE, shuffle=False)
-    val_loader = DataLoader(val_dataset, batch_size=BATCH_SIZE, shuffle=False)
+    for model_name in ("LSTM", "GRU"):
+        for seed in SEEDS:
+            start = time.time()
+            training = train_model(model_name=model_name, seed=seed, log=lambda _message: None)
+            seconds = time.time() - start
+            results = run_evaluation(model_name)
+            naive = results["naive"]
+            runs.append(
+                {
+                    "model": model_name,
+                    "val_loss": training["best_val_loss"],
+                    "rmse": results["rmse"],
+                    "mae": results["mae"],
+                    "mape": results["mape"],
+                    "train_sec": seconds,
+                }
+            )
+            print(f"{model_name} seed={seed}: RMSE={results['rmse']:.4f}, MAPE={results['mape']:.3f}%")
 
-    input_size = train_df.shape[1]
+    by_model = pd.DataFrame(runs).groupby("model", sort=False)
+    table = by_model.mean()
+    table["rmse_std"] = by_model["rmse"].std()
+    table.loc["Naive (tomorrow = today)", ["rmse", "mae", "mape"]] = [naive["rmse"], naive["mae"], naive["mape"]]
 
-    results = [
-        train_and_evaluate(LSTMModel, "LSTM", input_size, train_loader, val_loader),
-        train_and_evaluate(GRUModel, "GRU", input_size, train_loader, val_loader),
-    ]
-
-    results_df = pd.DataFrame(results)
-    print("\nLSTM vs GRU karşılaştırması:")
-    print(results_df.to_string(index=False))
+    table.to_csv(RESULTS_DIR / "model_comparison.csv", float_format="%.4f")
+    print(f"\nTest seti karşılaştırması ({len(SEEDS)} seed ortalaması):")
+    print(table.round(4).to_string())
 
     return 0
 
