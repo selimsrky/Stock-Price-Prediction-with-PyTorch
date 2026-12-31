@@ -2,6 +2,9 @@
 reconstructs real Close prices from the model's predicted Return values, prints
 RMSE/MAE/MAPE, and plots predicted vs. actual price to results/predictions_vs_actual.png.
 
+The same metrics are printed for a naive baseline that predicts "tomorrow's price
+= today's price". A model is only useful if it beats that baseline.
+
 The model predicts "Return" (day-over-day pct_change of Close), not price
 directly (see scripts/preprocess.py). To compare against real prices, each
 prediction is turned back into a price via:
@@ -29,10 +32,9 @@ from torch.utils.data import DataLoader
 
 sys.path.insert(0, str(Path(__file__).resolve().parent.parent / "src"))
 from dataset import StockDataset  # noqa: E402
-from models import LSTMModel  # noqa: E402
+from train import MODEL_CLASSES, checkpoint_path  # noqa: E402
 
 PROCESSED_DATA_DIR = Path(__file__).resolve().parent.parent / "data" / "processed"
-MODELS_DIR = Path(__file__).resolve().parent.parent / "models"
 RESULTS_DIR = Path(__file__).resolve().parent.parent / "results"
 
 # Must match the architecture best_model.pt was trained with (see src/train.py).
@@ -96,14 +98,24 @@ def verify_inverse_transform(scaler, test_df: pd.DataFrame, close_idx: int, n_fe
     print("[Doğrulama] getiri->fiyat dönüşümü OK (gerçek getiriden yeniden kurulan fiyat, gerçek kapanış fiyatıyla eşleşiyor).")
 
 
-def run_evaluation() -> dict:
-    """Runs best_model.pt on the test set and returns dates, real-price actuals/
-    predictions (reconstructed from predicted Returns) and the RMSE/MAE/MAPE
-    metrics. Raises FileNotFoundError if the preprocessing/training artifacts it
+def price_metrics(actuals: np.ndarray, preds: np.ndarray) -> dict:
+    """RMSE, MAE (both in price units) and MAPE (%) of `preds` against `actuals`."""
+    return {
+        "rmse": mean_squared_error(actuals, preds) ** 0.5,
+        "mae": mean_absolute_error(actuals, preds),
+        "mape": mean_absolute_percentage_error(actuals, preds) * 100,
+    }
+
+
+def run_evaluation(model_name: str = "LSTM") -> dict:
+    """Runs the saved `model_name` checkpoint on the test set and returns dates,
+    real-price actuals/predictions (reconstructed from predicted Returns), the
+    RMSE/MAE/MAPE metrics, and the same metrics for the naive baseline under
+    "naive". Raises FileNotFoundError if the preprocessing/training artifacts it
     depends on are missing."""
     test_path = PROCESSED_DATA_DIR / "test.csv"
     scaler_path = PROCESSED_DATA_DIR / "scaler.pkl"
-    model_path = MODELS_DIR / "best_model.pt"
+    model_path = checkpoint_path(model_name)
 
     for path in (test_path, scaler_path, model_path):
         if not path.exists():
@@ -121,7 +133,7 @@ def run_evaluation() -> dict:
     test_dataset = StockDataset(test_df, lookback=LOOKBACK)
     test_loader = DataLoader(test_dataset, batch_size=BATCH_SIZE, shuffle=False)
 
-    model = LSTMModel(n_features, HIDDEN_SIZE, NUM_LAYERS, OUTPUT_SIZE)
+    model = MODEL_CLASSES[model_name](n_features, HIDDEN_SIZE, NUM_LAYERS, OUTPUT_SIZE)
     model.load_state_dict(torch.load(model_path))
     model.eval()
 
@@ -150,9 +162,9 @@ def run_evaluation() -> dict:
         "dates": dates,
         "actuals": actuals,
         "preds": preds,
-        "rmse": mean_squared_error(actuals, preds) ** 0.5,
-        "mae": mean_absolute_error(actuals, preds),
-        "mape": mean_absolute_percentage_error(actuals, preds) * 100,
+        **price_metrics(actuals, preds),
+        # Naive baseline: today's close is the prediction for tomorrow's close.
+        "naive": price_metrics(actuals, prev_close),
     }
 
 
@@ -179,9 +191,8 @@ def main() -> int:
         return 1
 
     print(f"Test seti örnek sayısı: {len(results['actuals'])}")
-    print(f"RMSE: {results['rmse']:.4f}")
-    print(f"MAE:  {results['mae']:.4f}")
-    print(f"MAPE: {results['mape']:.2f}%")
+    for name, metrics in (("LSTM", results), ("Naif (yarın = bugün)", results["naive"])):
+        print(f"{name}: RMSE={metrics['rmse']:.4f}, MAE={metrics['mae']:.4f}, MAPE={metrics['mape']:.2f}%")
 
     plot_path = RESULTS_DIR / "predictions_vs_actual.png"
     plot_predictions_vs_actual(results["dates"], results["actuals"], results["preds"], plot_path)
