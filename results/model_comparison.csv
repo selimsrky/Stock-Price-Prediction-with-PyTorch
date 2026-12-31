@@ -1,0 +1,4 @@
+model,val_loss,rmse,mae,mape,train_sec,rmse_std
+LSTM,0.5729,6.3646,4.5789,1.5012,4.4502,0.1639
+GRU,0.5837,6.2547,4.4460,1.4538,7.3192,0.0285
+Naive (tomorrow = today),,6.2812,4.4774,1.4653,,
