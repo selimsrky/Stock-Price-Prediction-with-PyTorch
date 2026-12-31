@@ -10,11 +10,18 @@ from torch import nn
 from torch.utils.data import DataLoader
 
 from dataset import StockDataset
-from models import LSTMModel
+from models import GRUModel, LSTMModel
 
 MODELS_DIR = Path(__file__).resolve().parent.parent / "models"
 RESULTS_DIR = Path(__file__).resolve().parent.parent / "results"
 PROCESSED_DATA_DIR = Path(__file__).resolve().parent.parent / "data" / "processed"
+
+MODEL_CLASSES = {"LSTM": LSTMModel, "GRU": GRUModel}
+
+
+def checkpoint_path(model_name: str) -> Path:
+    """Where the best checkpoint of `model_name` ("LSTM" or "GRU") is stored."""
+    return MODELS_DIR / ("best_model.pt" if model_name == "LSTM" else "best_model_gru.pt")
 
 
 def train_one_epoch(
@@ -79,11 +86,13 @@ def train_model(
     batch_size: int = 32,
     num_epochs: int = 25,
     lr: float = 1e-3,
+    model_name: str = "LSTM",
+    seed: int = 42,
     log: Callable[[str], None] = print,
 ) -> dict:
-    """Trains an LSTMModel on data/processed/{train,val}.csv for `num_epochs`
-    epochs, saving the best (lowest validation loss) checkpoint to
-    models/best_model.pt and a train/val loss plot to results/loss_curve.png.
+    """Trains an LSTM or GRU on data/processed/{train,val}.csv for `num_epochs`
+    epochs, saving the best (lowest validation loss) checkpoint (see
+    checkpoint_path) and a train/val loss plot under results/.
 
     Args:
         lookback, hidden_size, num_layers, output_size: LSTMModel/StockDataset
@@ -91,6 +100,8 @@ def train_model(
         batch_size: DataLoader batch size (shuffle is off, splits are chronological).
         num_epochs: Number of epochs to train for (no early stopping).
         lr: Adam learning rate.
+        model_name: "LSTM" or "GRU".
+        seed: Random seed for the initial weights, so runs can be repeated.
         log: Callback invoked with a human-readable string after each epoch and
             on checkpoint saves; defaults to `print`.
 
@@ -98,6 +109,8 @@ def train_model(
         {"train_losses": [...], "val_losses": [...], "best_val_loss": float,
          "best_model_path": Path}.
     """
+    torch.manual_seed(seed)
+
     train_df = pd.read_csv(PROCESSED_DATA_DIR / "train.csv", index_col="Date", parse_dates=True)
     val_df = pd.read_csv(PROCESSED_DATA_DIR / "val.csv", index_col="Date", parse_dates=True)
 
@@ -107,12 +120,12 @@ def train_model(
     val_loader = DataLoader(val_dataset, batch_size=batch_size, shuffle=False)
 
     input_size = train_df.shape[1]
-    model = LSTMModel(input_size, hidden_size, num_layers, output_size)
+    model = MODEL_CLASSES[model_name](input_size, hidden_size, num_layers, output_size)
     optimizer = torch.optim.Adam(model.parameters(), lr=lr)
     criterion = nn.MSELoss()
 
     MODELS_DIR.mkdir(parents=True, exist_ok=True)
-    best_model_path = MODELS_DIR / "best_model.pt"
+    best_model_path = checkpoint_path(model_name)
 
     train_losses = []
     val_losses = []
@@ -131,7 +144,7 @@ def train_model(
             log(f"  -> yeni en iyi val loss ({best_val_loss:.6f}), model '{best_model_path}' olarak kaydedildi.")
 
     RESULTS_DIR.mkdir(parents=True, exist_ok=True)
-    loss_curve_path = RESULTS_DIR / "loss_curve.png"
+    loss_curve_path = RESULTS_DIR / ("loss_curve.png" if model_name == "LSTM" else "loss_curve_gru.png")
 
     epochs = range(1, num_epochs + 1)
     plt.figure(figsize=(10, 5))
@@ -139,7 +152,7 @@ def train_model(
     plt.plot(epochs, val_losses, label="Validation Loss")
     plt.xlabel("Epoch")
     plt.ylabel("MSE Loss")
-    plt.title("LSTMModel - Train vs. Validation Loss")
+    plt.title(f"{model_name} - Train vs. Validation Loss")
     plt.legend()
     plt.tight_layout()
     plt.savefig(loss_curve_path)
